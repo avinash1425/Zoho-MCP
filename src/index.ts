@@ -338,7 +338,272 @@ const tools: Tool[] = [
       },
     },
   },
+
+  // Analytics and Reporting Tools
+  {
+    name: 'zoho_crm_get_analytics',
+    description: 'Get analytics and insights from CRM data. Analyzes deals pipeline, conversion rates, team performance, and provides actionable insights.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        module: {
+          type: 'string',
+          description: 'Module to analyze (Leads, Deals, Contacts, etc.)',
+        },
+        date_range: {
+          type: 'string',
+          description: 'Date range: today, this_week, this_month, this_quarter, this_year',
+        },
+      },
+      required: ['module'],
+    },
+  },
+  {
+    name: 'zoho_books_get_analytics',
+    description: 'Get financial analytics from Zoho Books. Provides revenue insights, outstanding payments, top customers, and financial health metrics.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        report_type: {
+          type: 'string',
+          description: 'Type of report: revenue, outstanding, top_customers, aging',
+        },
+      },
+    },
+  },
+  {
+    name: 'zoho_get_team_performance',
+    description: 'Analyze team performance across CRM activities. Shows deals closed, tasks completed, calls made, and individual performance metrics.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        date_range: {
+          type: 'string',
+          description: 'Date range: today, this_week, this_month',
+        },
+      },
+    },
+  },
 ];
+
+// Analytics Helper Functions
+async function analyzeCRMModule(module: string, dateRange?: string): Promise<any> {
+  try {
+    const records = await zohoClient.getCRMRecords(module, { per_page: 200 });
+    const data = records.data || [];
+
+    const analytics: any = {
+      module,
+      total_records: data.length,
+      date_range: dateRange || 'all',
+      timestamp: new Date().toISOString(),
+    };
+
+    if (module === 'Deals') {
+      // Deal pipeline analysis
+      const stages: any = {};
+      let totalValue = 0;
+      let wonDeals = 0;
+      let lostDeals = 0;
+
+      data.forEach((deal: any) => {
+        const stage = deal.Stage || 'Unknown';
+        stages[stage] = (stages[stage] || 0) + 1;
+        totalValue += parseFloat(deal.Amount || 0);
+
+        if (deal.Stage === 'Closed Won') wonDeals++;
+        if (deal.Stage === 'Closed Lost') lostDeals++;
+      });
+
+      analytics.pipeline = {
+        by_stage: stages,
+        total_pipeline_value: totalValue,
+        won_deals: wonDeals,
+        lost_deals: lostDeals,
+        win_rate: data.length > 0 ? ((wonDeals / data.length) * 100).toFixed(2) + '%' : '0%',
+      };
+    } else if (module === 'Leads') {
+      // Lead analysis
+      const sources: any = {};
+      const statuses: any = {};
+      let convertedLeads = 0;
+
+      data.forEach((lead: any) => {
+        const source = lead.Lead_Source || 'Unknown';
+        const status = lead.Lead_Status || 'Unknown';
+        sources[source] = (sources[source] || 0) + 1;
+        statuses[status] = (statuses[status] || 0) + 1;
+        if (lead.Converted === true) convertedLeads++;
+      });
+
+      analytics.leads_analysis = {
+        by_source: sources,
+        by_status: statuses,
+        converted_leads: convertedLeads,
+        conversion_rate: data.length > 0 ? ((convertedLeads / data.length) * 100).toFixed(2) + '%' : '0%',
+      };
+    } else if (module === 'Contacts' || module === 'Accounts') {
+      // Contact/Account analysis
+      const owners: any = {};
+      data.forEach((record: any) => {
+        const owner = record.Owner?.name || 'Unassigned';
+        owners[owner] = (owners[owner] || 0) + 1;
+      });
+      analytics.by_owner = owners;
+    }
+
+    analytics.recent_records = data.slice(0, 5).map((record: any) => ({
+      id: record.id,
+      name: record.Full_Name || record.Account_Name || record.Deal_Name || record.Subject,
+      created: record.Created_Time,
+      owner: record.Owner?.name,
+    }));
+
+    return analytics;
+  } catch (error: any) {
+    return { error: error.message };
+  }
+}
+
+async function analyzeBooksData(reportType?: string): Promise<any> {
+  try {
+    const analytics: any = {
+      report_type: reportType || 'overview',
+      timestamp: new Date().toISOString(),
+    };
+
+    // Get invoices
+    const invoicesResponse = await zohoClient.getBooksInvoices();
+    const invoices = invoicesResponse.invoices || [];
+
+    let totalRevenue = 0;
+    let paidAmount = 0;
+    let outstandingAmount = 0;
+    const statusCount: any = {};
+
+    invoices.forEach((invoice: any) => {
+      totalRevenue += parseFloat(invoice.total || 0);
+      paidAmount += parseFloat(invoice.payment_made || 0);
+      outstandingAmount += parseFloat(invoice.balance || 0);
+
+      const status = invoice.status || 'unknown';
+      statusCount[status] = (statusCount[status] || 0) + 1;
+    });
+
+    analytics.financial_overview = {
+      total_invoices: invoices.length,
+      total_revenue: totalRevenue.toFixed(2),
+      paid_amount: paidAmount.toFixed(2),
+      outstanding_amount: outstandingAmount.toFixed(2),
+      by_status: statusCount,
+    };
+
+    if (reportType === 'outstanding' || !reportType) {
+      const overdueInvoices = invoices.filter(
+        (inv: any) => inv.status === 'overdue' || inv.balance > 0
+      );
+      analytics.outstanding = {
+        count: overdueInvoices.length,
+        total_amount: overdueInvoices.reduce((sum: number, inv: any) => sum + parseFloat(inv.balance || 0), 0).toFixed(2),
+        invoices: overdueInvoices.slice(0, 10).map((inv: any) => ({
+          invoice_number: inv.invoice_number,
+          customer: inv.customer_name,
+          amount: inv.balance,
+          due_date: inv.due_date,
+        })),
+      };
+    }
+
+    if (reportType === 'top_customers' || !reportType) {
+      const customerRevenue: any = {};
+      invoices.forEach((inv: any) => {
+        const customer = inv.customer_name || 'Unknown';
+        customerRevenue[customer] = (customerRevenue[customer] || 0) + parseFloat(inv.total || 0);
+      });
+
+      const topCustomers = Object.entries(customerRevenue)
+        .sort(([, a]: any, [, b]: any) => b - a)
+        .slice(0, 10)
+        .map(([name, revenue]) => ({ name, revenue }));
+
+      analytics.top_customers = topCustomers;
+    }
+
+    return analytics;
+  } catch (error: any) {
+    return { error: error.message };
+  }
+}
+
+async function analyzeTeamPerformance(dateRange?: string): Promise<any> {
+  try {
+    const analytics: any = {
+      date_range: dateRange || 'this_month',
+      timestamp: new Date().toISOString(),
+    };
+
+    // Get deals by owner
+    const dealsResponse = await zohoClient.getCRMRecords('Deals', { per_page: 200 });
+    const deals = dealsResponse.data || [];
+
+    const teamPerformance: any = {};
+
+    deals.forEach((deal: any) => {
+      const owner = deal.Owner?.name || 'Unassigned';
+      if (!teamPerformance[owner]) {
+        teamPerformance[owner] = {
+          total_deals: 0,
+          won_deals: 0,
+          lost_deals: 0,
+          total_value: 0,
+          won_value: 0,
+        };
+      }
+
+      teamPerformance[owner].total_deals++;
+      teamPerformance[owner].total_value += parseFloat(deal.Amount || 0);
+
+      if (deal.Stage === 'Closed Won') {
+        teamPerformance[owner].won_deals++;
+        teamPerformance[owner].won_value += parseFloat(deal.Amount || 0);
+      } else if (deal.Stage === 'Closed Lost') {
+        teamPerformance[owner].lost_deals++;
+      }
+    });
+
+    // Calculate win rates
+    Object.keys(teamPerformance).forEach((owner) => {
+      const perf = teamPerformance[owner];
+      perf.win_rate = perf.total_deals > 0
+        ? ((perf.won_deals / perf.total_deals) * 100).toFixed(2) + '%'
+        : '0%';
+    });
+
+    // Get tasks/activities
+    const tasksResponse = await zohoClient.getCRMRecords('Tasks', { per_page: 200 });
+    const tasks = tasksResponse.data || [];
+
+    const tasksByOwner: any = {};
+    tasks.forEach((task: any) => {
+      const owner = task.Owner?.name || 'Unassigned';
+      if (!tasksByOwner[owner]) {
+        tasksByOwner[owner] = { completed: 0, pending: 0 };
+      }
+      if (task.Status === 'Completed') {
+        tasksByOwner[owner].completed++;
+      } else {
+        tasksByOwner[owner].pending++;
+      }
+    });
+
+    analytics.team_performance = teamPerformance;
+    analytics.tasks_by_owner = tasksByOwner;
+
+    return analytics;
+  } catch (error: any) {
+    return { error: error.message };
+  }
+}
 
 // Create MCP server
 const server = new Server(
@@ -509,6 +774,28 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const result = await zohoClient.getBooksBills(args);
         return {
           content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+        };
+      }
+
+      // Analytics Handlers
+      case 'zoho_crm_get_analytics': {
+        const analytics = await analyzeCRMModule(args.module, args.date_range);
+        return {
+          content: [{ type: 'text', text: JSON.stringify(analytics, null, 2) }],
+        };
+      }
+
+      case 'zoho_books_get_analytics': {
+        const analytics = await analyzeBooksData(args.report_type);
+        return {
+          content: [{ type: 'text', text: JSON.stringify(analytics, null, 2) }],
+        };
+      }
+
+      case 'zoho_get_team_performance': {
+        const performance = await analyzeTeamPerformance(args.date_range);
+        return {
+          content: [{ type: 'text', text: JSON.stringify(performance, null, 2) }],
         };
       }
 
